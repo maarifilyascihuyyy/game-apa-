@@ -6,8 +6,14 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+      KS_PASS: ${{ secrets.KS_PASS }}
     steps:
       - uses: actions/checkout@v4
+      - name: Cek secret
+        run: |
+          [ -n "$KEYSTORE_B64" ] && [ -n "$KS_PASS" ] || { echo "::error::Secret KEYSTORE_B64 / KS_PASS belum diisi"; exit 1; }
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -17,10 +23,22 @@ jobs:
           java-version: 17
       - run: npm install
       - run: npx cap add android
-      - run: sed -i 's/<activity/<activity android:screenOrientation="landscape"/' android/app/src/main/AndroidManifest.xml
+      - run: npx capacitor-assets generate --android
+      - name: Patch (landscape, fullscreen, versi)
+        run: |
+          sed -i 's/<activity/<activity android:screenOrientation="landscape"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's|<style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">|&\n        <item name="android:windowFullscreen">true</item>|' android/app/src/main/res/values/styles.xml
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"2.${{ github.run_number }}\"/" android/app/build.gradle
       - run: npx cap sync android
-      - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - run: cd android && chmod +x gradlew && ./gradlew assembleRelease
+      - name: Sign APK
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          echo "$KEYSTORE_B64" | base64 -d > ks.jks
+          $BT/zipalign -p -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
+          $BT/apksigner sign --ks ks.jks --ks-pass env:KS_PASS --ks-key-alias deadzone --out DeadZone.apk aligned.apk
+          $BT/apksigner verify DeadZone.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: DeadZone-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: DeadZone-APK
+          path: DeadZone.apk
